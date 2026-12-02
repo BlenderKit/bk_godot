@@ -44,6 +44,8 @@ var profile: Dictionary = {}
 var avatar_path := ""
 var login_pending := false
 var login_error := ""
+## A refresh failed and none has succeeded since.
+var refresh_failing := false
 ## A login waits for the Client to connect: -1 none, else signup as 0 or 1.
 var _queued_login := -1
 
@@ -79,6 +81,13 @@ func _ready() -> void:
 
 func is_logged_in() -> bool:
 	return not access_token.is_empty()
+
+
+## Why searches run without the login, "" while its access token is valid.
+func renewal_status() -> String:
+	if not is_logged_in() or expires_at <= 0 or now() < expires_at:
+		return ""
+	return "Could not renew your login" if refresh_failing else "Renewing your login…"
 
 
 ## Access token for searches and downloads, "" when anonymous. An expired
@@ -275,6 +284,7 @@ func _on_tokens(result: Dictionary) -> void:
 	_refresh_started = -1
 	_refresh_retry_after = 0
 	_refresh_retry_count = 0
+	refresh_failing = false
 	login_pending = false
 	login_error = ""
 	_login_timer.stop()
@@ -338,6 +348,7 @@ func _clear() -> void:
 	_refresh_started = -1
 	_refresh_retry_after = 0
 	_refresh_retry_count = 0
+	refresh_failing = false
 	_save()
 	changed.emit()
 	if had_account:
@@ -428,11 +439,15 @@ static func refresh_retry_delay(failures: int) -> int:
 	return mini(REFRESH_RETRY_BASE_MS << mini(failures, 5), REFRESH_RETRY_MAX_MS)
 
 
-## Retry soon with a growing delay, or slow at the longest delay.
+## After a failed refresh, retry soon with a growing delay, or slow at the
+## longest delay.
 func _schedule_refresh_retry(slow := false) -> void:
 	var delay := REFRESH_RETRY_MAX_MS if slow else refresh_retry_delay(_refresh_retry_count)
 	_refresh_retry_count += 1
 	_refresh_retry_after = Time.get_ticks_msec() + delay
+	if not refresh_failing:
+		refresh_failing = true
+		changed.emit()
 
 
 static func new_pkce_verifier() -> String:

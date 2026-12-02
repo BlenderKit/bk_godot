@@ -132,6 +132,9 @@ func _hint() -> String:
 		return "Finish logging in in your browser…"
 	if not auth.is_logged_in():
 		return "Click to log in"
+	var renewal: String = auth.renewal_status()
+	if renewal:
+		return renewal
 	var who: String = Auth.display_name(auth.profile)
 	var plan: String = Auth.plan_label(auth.profile)
 	if who.is_empty():
@@ -243,6 +246,11 @@ func _fill_account() -> void:
 		_menu.set_item_disabled(-1, true)
 		_menu.add_icon_item(get_theme_icon("Close", "EditorIcons"), "Cancel Login", Item.CANCEL_LOGIN)
 	elif logged_in:
+		var renewal: String = auth.renewal_status()
+		if renewal:
+			_menu.add_icon_item(get_theme_icon("StatusWarning", "EditorIcons"), renewal, Item.LOGIN_STATUS)
+			_menu.set_item_disabled(-1, true)
+			_menu.set_item_tooltip(-1, "Your login expired and searches run without it until it renews. If this stays, log out and log in again.")
 		_menu.add_item("Log Out", Item.LOGOUT)
 	else:
 		var tooltip := "" if plugin.client_enabled else "\nThis turns on the Blendkit Client, which logging in needs."

@@ -53,6 +53,18 @@ func _initialize():
     check(Auth.refresh_retry_delay(5) == 15 * 60 * 1000, "longest retry")
     check(Auth.refresh_retry_delay(100) == 15 * 60 * 1000, "no overflow")
 
+    var auth: Node = Auth.new()
+    check(auth.renewal_status() == "", "logged out needs no renewal")
+    auth.access_token = "token"
+    auth.expires_at = Auth.now() + 60
+    auth.refresh_failing = true
+    check(auth.renewal_status() == "", "valid token needs no renewal")
+    auth.expires_at = Auth.now() - 60
+    check(auth.renewal_status() == "Could not renew your login", auth.renewal_status())
+    auth.refresh_failing = false
+    check(auth.renewal_status() == "Renewing your login…", auth.renewal_status())
+    auth.free()
+
     check(Auth.plan_label({}) == "", "unknown plan")
     check(Auth.plan_label({"currentPlanName": "Free", "hasFreePlan": true}) == "Free", "free")
     check(Auth.plan_label({"currentPlanName": "Full", "hasFreePlan": false}) == "Full Plan", "full")
