@@ -22,9 +22,13 @@ const OAUTH_CLIENT_ID = "IdFRwa3SGA8eMpzhRVFMg5Ts8sPK93xBjif93x0F"
 const REFRESH_RESERVE := 3 * 24 * 3600
 ## Give up waiting for the browser after this long.
 const LOGIN_TIMEOUT := 180.0
-## Retry a refresh the Client never answered after this long.
+## Give up on a refresh the Client never answered after this long. The
+## Client's own request to the server times out after a minute.
 const REFRESH_REQUEST_TIMEOUT_MS := 60 * 1000
+## Retry a failed refresh after this long, doubling with each failure.
 const REFRESH_RETRY_BASE_MS := 30 * 1000
+## Longest wait between retries, and the wait after the server refused a
+## refresh for a reason other than an expired login.
 const REFRESH_RETRY_MAX_MS := 15 * 60 * 1000
 const AUTH_FILE := "blendkit_auth.json"
 const PKCE_CHARS := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -42,6 +46,16 @@ var login_pending := false
 var login_error := ""
 ## A login waits for the Client to connect: -1 none, else signup as 0 or 1.
 var _queued_login := -1
+
+## How a failed refresh is handled.
+enum RefreshError {
+	RETRY, ## Temporary, like a network error: retry soon.
+	GIVE_UP, ## Refused, but the login may still be valid: retry rarely.
+	REAUTH, ## The login expired or was revoked: log in again.
+}
+
+## "Wrong response status: 400 Bad Request" in older Clients' messages.
+static var _refresh_status_regex := RegEx.create_from_string("Wrong response status: (\\d{3})")
 
 var _login_timer: Timer
 var _refresh_started := -1
@@ -186,7 +200,7 @@ func maybe_refresh() -> void:
 	if not response.ok:
 		_refresh_started = -1
 		_schedule_refresh_retry()
-		plugin.log_warning("Could not refresh login: %s" % response.error)
+		plugin.log_warning("Could not ask the Client to refresh login: %s" % response.error)
 
 
 func fetch_profile() -> void:
@@ -217,7 +231,7 @@ func handle_task(task: Dictionary) -> void:
 			if status == "finished" and result is Dictionary and result.get("access_token"):
 				_on_tokens(result)
 			elif status == "error":
-				_on_login_error(result if result is Dictionary else {}, str(task.get("message", "")), str(task.get("message_detailed", "")))
+				_on_login_error(result, str(task.get("message", "")), str(task.get("message_detailed", "")))
 		"oauth2/logout":
 			# Logged out from this or another add-on.
 			if is_logged_in():
@@ -278,7 +292,7 @@ func _on_tokens(result: Dictionary) -> void:
 
 ## Login errors are broadcast to all add-ons and carry no token, so only
 ## act on our own login or refresh.
-func _on_login_error(result: Dictionary, message: String, details: String) -> void:
+func _on_login_error(result: Variant, message: String, details: String) -> void:
 	if login_pending:
 		_login_failed(message)
 		return
@@ -286,18 +300,18 @@ func _on_login_error(result: Dictionary, message: String, details: String) -> vo
 		plugin.log_verbose("Ignoring login error of another add-on: %s" % message)
 		return
 	_refresh_started = -1
-	var reauth_required: bool = result.get("reauth_required", false) or is_rejected_refresh(details)
-	if reauth_required:
-		plugin.log_warning("Login expired: %s" % message)
-		_clear()
-		login_error = "Your Blendkit login expired. Please log in again."
-		changed.emit()
-	elif result.get("retryable", true):
-		_schedule_refresh_retry()
-		plugin.log_warning("Could not refresh login; retry scheduled: %s" % message)
-	else:
-		_schedule_refresh_retry()
-		plugin.log_warning("Could not refresh login; credentials preserved, retry deferred: %s" % message)
+	match classify_refresh_error(result, message, details):
+		RefreshError.REAUTH:
+			plugin.log_warning("Login expired: %s" % message)
+			_clear()
+			login_error = "Your Blendkit login expired. Please log in again."
+			changed.emit()
+		RefreshError.GIVE_UP:
+			_schedule_refresh_retry(true)
+			plugin.log_warning("Server refused to refresh login, retrying in %d minutes: %s" % [REFRESH_RETRY_MAX_MS / 60000.0, message])
+		_:
+			_schedule_refresh_retry()
+			plugin.log_warning("Could not refresh login, retrying later: %s" % message)
 
 
 func _login_failed(message: String) -> void:
@@ -388,13 +402,35 @@ static func needs_refresh(token_expires_at: float, time_now: float) -> bool:
 	return time_now + REFRESH_RESERVE >= token_expires_at
 
 
-## A refresh the server refused can't recover, unlike a network error.
-static func is_rejected_refresh(message: String) -> bool:
-	return message.to_lower().contains("invalid_grant")
+## How to handle a failed refresh, from the Client's "login" error task.
+## Client 1.13.15+ classifies the failure in the task result; older Clients
+## send no result, so apply the same rules to their messages: an
+## invalid_grant from the server means the login expired or was revoked,
+## other client errors (4xx but 429) won't pass on retry, and the rest, like
+## network and server errors, are temporary.
+static func classify_refresh_error(result: Variant, message: String, details: String) -> RefreshError:
+	if result is Dictionary and result.get("refresh_error") == true:
+		if result.get("reauth_required") == true:
+			return RefreshError.REAUTH
+		return RefreshError.RETRY if result.get("retryable") == true else RefreshError.GIVE_UP
+	if details.contains("invalid_grant"):
+		return RefreshError.REAUTH
+	var found := _refresh_status_regex.search(message)
+	var status := int(found.get_string(1)) if found else -1
+	if status >= 400 and status < 500 and status != 429:
+		return RefreshError.GIVE_UP
+	return RefreshError.RETRY
 
 
-func _schedule_refresh_retry() -> void:
-	var delay := min(REFRESH_RETRY_BASE_MS * (1 << min(_refresh_retry_count, 5)), REFRESH_RETRY_MAX_MS)
+## Wait before retrying a refresh that failed the given number of times
+## before, from 0.
+static func refresh_retry_delay(failures: int) -> int:
+	return mini(REFRESH_RETRY_BASE_MS << mini(failures, 5), REFRESH_RETRY_MAX_MS)
+
+
+## Retry soon with a growing delay, or slow at the longest delay.
+func _schedule_refresh_retry(slow := false) -> void:
+	var delay := REFRESH_RETRY_MAX_MS if slow else refresh_retry_delay(_refresh_retry_count)
 	_refresh_retry_count += 1
 	_refresh_retry_after = Time.get_ticks_msec() + delay
 
