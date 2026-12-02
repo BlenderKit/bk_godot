@@ -33,7 +33,8 @@ func _initialize():
     var day := 24 * 3600.0
     check(not Auth.needs_refresh(1000.0 + 4 * day, 1000.0), "fresh token")
     check(Auth.needs_refresh(1000.0 + 2 * day, 1000.0), "token near expiry")
-    check(Auth.is_rejected_refresh("Failed to refresh token: Wrong response status: 400 Bad Request"), "rejected")
+    check(Auth.is_rejected_refresh("{\"error\":\"invalid_grant\"}"), "rejected")
+    check(not Auth.is_rejected_refresh("Failed to refresh token: Wrong response status: 400 Bad Request"), "other 400")
     check(not Auth.is_rejected_refresh("Failed to refresh token: Making request error: dial tcp"), "network error")
 
     check(Auth.plan_label({}) == "", "unknown plan")
