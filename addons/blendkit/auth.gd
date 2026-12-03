@@ -22,8 +22,14 @@ const OAUTH_CLIENT_ID = "IdFRwa3SGA8eMpzhRVFMg5Ts8sPK93xBjif93x0F"
 const REFRESH_RESERVE := 3 * 24 * 3600
 ## Give up waiting for the browser after this long.
 const LOGIN_TIMEOUT := 180.0
-## Retry a refresh the Client never answered after this long.
-const REFRESH_RETRY_MS := 10 * 60 * 1000
+## Give up on a refresh the Client never answered after this long. The
+## Client's own request to the server times out after a minute.
+const REFRESH_REQUEST_TIMEOUT_MS := 60 * 1000
+## Retry a failed refresh after this long, doubling with each failure.
+const REFRESH_RETRY_BASE_MS := 30 * 1000
+## Longest wait between retries, and the wait after the server refused a
+## refresh for a reason other than an expired login.
+const REFRESH_RETRY_MAX_MS := 15 * 60 * 1000
 const AUTH_FILE := "blendkit_auth.json"
 const PKCE_CHARS := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -38,11 +44,25 @@ var profile: Dictionary = {}
 var avatar_path := ""
 var login_pending := false
 var login_error := ""
+## A refresh failed and none has succeeded since.
+var refresh_failing := false
 ## A login waits for the Client to connect: -1 none, else signup as 0 or 1.
 var _queued_login := -1
 
+## How a failed refresh is handled.
+enum RefreshError {
+	RETRY, ## Temporary, like a network error: retry soon.
+	GIVE_UP, ## Refused, but the login may still be valid: retry rarely.
+	REAUTH, ## The login expired or was revoked: log in again.
+}
+
+## "Wrong response status: 400 Bad Request" in older Clients' messages.
+static var _refresh_status_regex := RegEx.create_from_string("Wrong response status: (\\d{3})")
+
 var _login_timer: Timer
 var _refresh_started := -1
+var _refresh_retry_after := 0
+var _refresh_retry_count := 0
 
 
 func _ready() -> void:
@@ -61,6 +81,13 @@ func _ready() -> void:
 
 func is_logged_in() -> bool:
 	return not access_token.is_empty()
+
+
+## Why searches run without the login, "" while its access token is valid.
+func renewal_status() -> String:
+	if not is_logged_in() or expires_at <= 0 or now() < expires_at:
+		return ""
+	return "Could not renew your login" if refresh_failing else "Renewing your login…"
 
 
 ## Access token for searches and downloads, "" when anonymous. An expired
@@ -166,16 +193,23 @@ func logout() -> void:
 func maybe_refresh() -> void:
 	if refresh_token.is_empty() or not needs_refresh(expires_at, now()) or not plugin.connection.is_client_connected():
 		return
-	if _refresh_started >= 0 and Time.get_ticks_msec() - _refresh_started < REFRESH_RETRY_MS:
+	var ticks := Time.get_ticks_msec()
+	if _refresh_started >= 0:
+		if ticks - _refresh_started < REFRESH_REQUEST_TIMEOUT_MS:
+			return
+		_refresh_started = -1
+		_schedule_refresh_retry()
+	if ticks < _refresh_retry_after:
 		return
-	_refresh_started = Time.get_ticks_msec()
+	_refresh_started = ticks
 	var body: Dictionary = plugin.connection.client_data(access_token)
 	body["refresh_token"] = refresh_token
 	plugin.log_verbose("Refreshing login tokens")
 	var response := await GalleryApi.post_json(self, plugin.connection.client_url("refresh_token"), body)
 	if not response.ok:
 		_refresh_started = -1
-		plugin.log_warning("Could not refresh login: %s" % response.error)
+		_schedule_refresh_retry()
+		plugin.log_warning("Could not ask the Client to refresh login: %s" % response.error)
 
 
 func fetch_profile() -> void:
@@ -206,7 +240,7 @@ func handle_task(task: Dictionary) -> void:
 			if status == "finished" and result is Dictionary and result.get("access_token"):
 				_on_tokens(result)
 			elif status == "error":
-				_on_login_error(str(task.get("message", "")))
+				_on_login_error(result, str(task.get("message", "")), str(task.get("message_detailed", "")))
 		"oauth2/logout":
 			# Logged out from this or another add-on.
 			if is_logged_in():
@@ -248,6 +282,9 @@ func _on_tokens(result: Dictionary) -> void:
 	refresh_token = str(result.get("refresh_token", ""))
 	expires_at = now() + float(result.get("expires_in", 36000))
 	_refresh_started = -1
+	_refresh_retry_after = 0
+	_refresh_retry_count = 0
+	refresh_failing = false
 	login_pending = false
 	login_error = ""
 	_login_timer.stop()
@@ -265,7 +302,7 @@ func _on_tokens(result: Dictionary) -> void:
 
 ## Login errors are broadcast to all add-ons and carry no token, so only
 ## act on our own login or refresh.
-func _on_login_error(message: String) -> void:
+func _on_login_error(result: Variant, message: String, details: String) -> void:
 	if login_pending:
 		_login_failed(message)
 		return
@@ -273,11 +310,18 @@ func _on_login_error(message: String) -> void:
 		plugin.log_verbose("Ignoring login error of another add-on: %s" % message)
 		return
 	_refresh_started = -1
-	if is_rejected_refresh(message):
-		plugin.log_warning("Login expired, logging out: %s" % message)
-		_clear()
-	else:
-		plugin.log_warning("Could not refresh login: %s" % message)
+	match classify_refresh_error(result, message, details):
+		RefreshError.REAUTH:
+			plugin.log_warning("Login expired: %s" % message)
+			_clear()
+			login_error = "Your Blendkit login expired. Please log in again."
+			changed.emit()
+		RefreshError.GIVE_UP:
+			_schedule_refresh_retry(true)
+			plugin.log_warning("Server refused to refresh login, retrying in %d minutes: %s" % [REFRESH_RETRY_MAX_MS / 60000.0, message])
+		_:
+			_schedule_refresh_retry()
+			plugin.log_warning("Could not refresh login, retrying later: %s" % message)
 
 
 func _login_failed(message: String) -> void:
@@ -302,6 +346,9 @@ func _clear() -> void:
 	profile = {}
 	avatar_path = ""
 	_refresh_started = -1
+	_refresh_retry_after = 0
+	_refresh_retry_count = 0
+	refresh_failing = false
 	_save()
 	changed.emit()
 	if had_account:
@@ -366,9 +413,41 @@ static func needs_refresh(token_expires_at: float, time_now: float) -> bool:
 	return time_now + REFRESH_RESERVE >= token_expires_at
 
 
-## A refresh the server refused can't recover, unlike a network error.
-static func is_rejected_refresh(message: String) -> bool:
-	return message.to_lower().contains("refresh") and (message.contains("400") or message.contains("401"))
+## How to handle a failed refresh, from the Client's "login" error task.
+## Client 1.13.15+ classifies the failure in the task result; older Clients
+## send no result, so apply the same rules to their messages: an
+## invalid_grant from the server means the login expired or was revoked,
+## other client errors (4xx but 429) won't pass on retry, and the rest, like
+## network and server errors, are temporary.
+static func classify_refresh_error(result: Variant, message: String, details: String) -> RefreshError:
+	if result is Dictionary and result.get("refresh_error") == true:
+		if result.get("reauth_required") == true:
+			return RefreshError.REAUTH
+		return RefreshError.RETRY if result.get("retryable") == true else RefreshError.GIVE_UP
+	if details.contains("invalid_grant"):
+		return RefreshError.REAUTH
+	var found := _refresh_status_regex.search(message)
+	var status := int(found.get_string(1)) if found else -1
+	if status >= 400 and status < 500 and status != 429:
+		return RefreshError.GIVE_UP
+	return RefreshError.RETRY
+
+
+## Wait before retrying a refresh that failed the given number of times
+## before, from 0.
+static func refresh_retry_delay(failures: int) -> int:
+	return mini(REFRESH_RETRY_BASE_MS << mini(failures, 5), REFRESH_RETRY_MAX_MS)
+
+
+## After a failed refresh, retry soon with a growing delay, or slow at the
+## longest delay.
+func _schedule_refresh_retry(slow := false) -> void:
+	var delay := REFRESH_RETRY_MAX_MS if slow else refresh_retry_delay(_refresh_retry_count)
+	_refresh_retry_count += 1
+	_refresh_retry_after = Time.get_ticks_msec() + delay
+	if not refresh_failing:
+		refresh_failing = true
+		changed.emit()
 
 
 static func new_pkce_verifier() -> String:

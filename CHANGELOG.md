@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A network or server error while renewing your Blendkit login no longer logs
+  you out. The plugin retries, waiting longer after each failure, and asks you
+  to log in again only once the login has expired or was revoked.
+  Meanwhile, the Blendkit menu shows that searches run without your login.
+
 ## 0.7.2 - 2026-10-14
 
 Hotfix for assets not loading under specific circumstances.

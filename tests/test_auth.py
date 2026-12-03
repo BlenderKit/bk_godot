@@ -33,8 +33,37 @@ func _initialize():
     var day := 24 * 3600.0
     check(not Auth.needs_refresh(1000.0 + 4 * day, 1000.0), "fresh token")
     check(Auth.needs_refresh(1000.0 + 2 * day, 1000.0), "token near expiry")
-    check(Auth.is_rejected_refresh("Failed to refresh token: Wrong response status: 400 Bad Request"), "rejected")
-    check(not Auth.is_rejected_refresh("Failed to refresh token: Making request error: dial tcp"), "network error")
+    # Client 1.13.15+ classifies the failure in the task result.
+    var refused := "Failed to refresh token: Wrong response status: 400 Bad Request"
+    check(Auth.classify_refresh_error({"refresh_error": true, "reauth_required": true, "retryable": false}, refused, "") == Auth.RefreshError.REAUTH, "new: expired")
+    check(Auth.classify_refresh_error({"refresh_error": true, "reauth_required": false, "retryable": true}, refused, "") == Auth.RefreshError.RETRY, "new: temporary")
+    check(Auth.classify_refresh_error({"refresh_error": true, "reauth_required": false, "retryable": false}, refused, ", body: {\"error\":\"invalid_grant\"}") == Auth.RefreshError.GIVE_UP, "new: result wins")
+    # Older Clients send no result, only messages.
+    var body := ", response: &{400 Bad Request 400 HTTP/2.0 2 0 map[] {} -1 [] false false map[] 0xc000 0xc000}, body: %s"
+    check(Auth.classify_refresh_error(null, refused, body % "{\"error\": \"invalid_grant\"}") == Auth.RefreshError.REAUTH, "old: expired")
+    check(Auth.classify_refresh_error(null, refused, body % "{\"error\": \"invalid_request\"}") == Auth.RefreshError.GIVE_UP, "old: other 400")
+    check(Auth.classify_refresh_error(null, "Failed to refresh token: Wrong response status: 401 Unauthorized", body % "{\"error\": \"invalid_client\"}") == Auth.RefreshError.GIVE_UP, "old: 401")
+    check(Auth.classify_refresh_error(null, "Failed to refresh token: Wrong response status: 429 Too Many Requests", "") == Auth.RefreshError.RETRY, "old: rate limit")
+    check(Auth.classify_refresh_error(null, "Failed to refresh token: Wrong response status: 503 Service Unavailable", "") == Auth.RefreshError.RETRY, "old: server error")
+    check(Auth.classify_refresh_error(null, "Failed to refresh token: Making request error: dial tcp 104.18.40.1:443: i/o timeout", ", response: <nil>") == Auth.RefreshError.RETRY, "old: network error")
+    check(Auth.classify_refresh_error({}, "Failed to refresh token: Error decoding response JSON: unexpected end of JSON input", "") == Auth.RefreshError.RETRY, "old: bad response")
+    check(Auth.refresh_retry_delay(0) == 30 * 1000, "first retry")
+    check(Auth.refresh_retry_delay(1) == 60 * 1000, "second retry")
+    check(Auth.refresh_retry_delay(4) == 480 * 1000, "fifth retry")
+    check(Auth.refresh_retry_delay(5) == 15 * 60 * 1000, "longest retry")
+    check(Auth.refresh_retry_delay(100) == 15 * 60 * 1000, "no overflow")
+
+    var auth: Node = Auth.new()
+    check(auth.renewal_status() == "", "logged out needs no renewal")
+    auth.access_token = "token"
+    auth.expires_at = Auth.now() + 60
+    auth.refresh_failing = true
+    check(auth.renewal_status() == "", "valid token needs no renewal")
+    auth.expires_at = Auth.now() - 60
+    check(auth.renewal_status() == "Could not renew your login", auth.renewal_status())
+    auth.refresh_failing = false
+    check(auth.renewal_status() == "Renewing your login…", auth.renewal_status())
+    auth.free()
 
     check(Auth.plan_label({}) == "", "unknown plan")
     check(Auth.plan_label({"currentPlanName": "Free", "hasFreePlan": true}) == "Free", "free")
