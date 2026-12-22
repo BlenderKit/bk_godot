@@ -3,12 +3,12 @@ extends RefCounted
 ## The Blendkit Client executable bundled in the addon's client/ folder:
 ## which version to run, a shared copy outside the project, and launching it.
 
-const CLIENT_API_VERSION = "v1.13"
-# Client versions of the supported API series, e.g. "1.13.6" for v1.13.
+const CLIENT_API_VERSION = "v1.14"
+# Client versions of the supported API series, e.g. "1.14.6" for v1.14.
 static var _client_version_regex := RegEx.create_from_string("^" + CLIENT_API_VERSION.substr(1).replace(".", "\\.") + "\\.[0-9]+$")
 static var _digits_regex := RegEx.create_from_string("\\d+")
 
-## The bundled version, e.g. "1.13.6", or "" if none was found.
+## The bundled version, e.g. "1.14.6", or "" if none was found.
 var version: String
 ## The executable to launch, the shared copy once installed.
 var bin_path: String
@@ -37,6 +37,39 @@ func find_packed() -> void:
 	else:
 		version = pick_highest_version(list_client_versions(_base_dir))
 	bin_path = ProjectSettings.globalize_path(_base_dir.path_join("v" + version).path_join(_bin_name))
+
+
+## Files in which the Client on [param port] may store its token, in the order
+## to try. Mirrors tokenFilePaths in bk_client/client/access_token.go.
+static func token_paths(port: String) -> PackedStringArray:
+	var data_dir: String
+	var temp_dir: String
+	if OS.get_name() == "Windows":
+		data_dir = OS.get_environment("LOCALAPPDATA")
+		if data_dir.is_empty():
+			data_dir = OS.get_environment("USERPROFILE").path_join("AppData/Local")
+		temp_dir = OS.get_environment("TEMP")
+	else:
+		data_dir = OS.get_environment("XDG_DATA_HOME")
+		if data_dir.is_empty():
+			data_dir = OS.get_environment("HOME").path_join(".local/share")
+		temp_dir = OS.get_environment("TMPDIR" if OS.get_name() == "macOS" else "XDG_RUNTIME_DIR")
+	var paths: PackedStringArray = []
+	for dir in [data_dir, temp_dir]:
+		if not dir.is_empty():
+			paths.append(dir.path_join("blendkit_client/tokens").path_join(port))
+	return paths
+
+
+## Headers for a JSON request to a Client [param url], with the Client's token.
+## The token changes when the Client restarts, so it is read for each request.
+static func request_headers(url: String) -> PackedStringArray:
+	var headers: PackedStringArray = ["Content-Type: application/json"]
+	for path in token_paths(url.get_slice("://", 1).get_slice("/", 0).get_slice(":", 1)):
+		if FileAccess.file_exists(path):
+			headers.append("Blendkit-Client-Token: " + FileAccess.get_file_as_string(path))
+			break
+	return headers
 
 
 ## Starts the Client on [param port], logging to [param log_path]. Returns

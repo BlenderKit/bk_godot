@@ -51,10 +51,21 @@ def unsubscribe_client(port: str, app_id: int) -> None:
     """Remove only the test editor's subscription; other plugins may share it."""
     if not port:
         return
+    # Like ClientBinary.token_paths().
+    if os.name == "nt":
+        data_dir = Path(os.environ["LOCALAPPDATA"])
+    else:
+        data_dir = Path(
+            os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+        )
     try:
+        token = (data_dir / "blendkit_client" / "tokens" / port).read_text()
         urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/addons/unsubscribe",
-            data=json.dumps({"app_id": app_id}).encode(),
+            urllib.request.Request(
+                f"http://127.0.0.1:{port}/addons/unsubscribe",
+                data=json.dumps({"app_id": app_id}).encode(),
+                headers={"Blendkit-Client-Token": token},
+            ),
             timeout=5,
         ).close()
     except OSError:
