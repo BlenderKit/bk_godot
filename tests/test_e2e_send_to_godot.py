@@ -184,7 +184,14 @@ func check():
 
 @pytest.mark.e2e
 def test_send_to_godot_downloads_asset(godot_executable, tmp_path):
-    project = make_probe_project(tmp_path / "project", WEB_PROBE, with_client=True)
+    project = make_probe_project(
+        tmp_path / "project",
+        WEB_PROBE,
+        # Without Blender, importing the .blend opens a dialog that blocks the
+        # editor, which then ignores the probe's quit().
+        settings="[filesystem]\n\nimport/blender/enabled=false\n",
+        with_client=True,
+    )
     with GodotEditor(
         godot_executable,
         project,
