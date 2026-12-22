@@ -442,7 +442,7 @@ static func post_json(parent: Node, url: String, body: Dictionary, timeout: floa
 	var request := HTTPRequest.new()
 	request.timeout = timeout
 	parent.add_child(request)
-	var err := request.request(url, ["Content-Type: application/json"], HTTPClient.METHOD_POST, JSON.stringify(whole_floats_to_ints(body)))
+	var err := request.request(url, ClientBinary.request_headers(url), HTTPClient.METHOD_POST, JSON.stringify(whole_floats_to_ints(body)))
 	if err != OK:
 		request.queue_free()
 		return {"ok": false, "code": 0, "data": null, "error": "request error %d" % err}

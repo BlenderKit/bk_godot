@@ -249,7 +249,7 @@ func on_timer_timeout() -> void:
 		plugin.log_verbose("Exploring port %s..." % port)
 
 	var url := client_url("godot/report")
-	var headers = ["Content-Type: application/json"]
+	var headers := ClientBinary.request_headers(url)
 	var data = {
 		"name": "Godot",
 		"appID": OS.get_process_id(),
@@ -403,7 +403,7 @@ func choose_start_port() -> String:
 
 func send_unsubscribe() -> void:
 	var url := client_url("addons/unsubscribe")
-	var headers = ["Content-Type: application/json"]
+	var headers := ClientBinary.request_headers(url)
 	var data = JSON.stringify({"app_id": OS.get_process_id()})
 	plugin.log_info("Disconnecting from Client on port %s" % port)
 	var error = unsubscribe_http_request.request(url, headers, HTTPClient.METHOD_POST, data)
