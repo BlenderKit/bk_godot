@@ -1,15 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 - 2026-12-22
+
+Security release, updating is recommended for everyone.
+
+### Security
+
+- Update the Blendkit Client from 1.13.6 to 1.14.0, which restricts who can
+  use its local API and which servers and programs it works with.
 
 ### Fixed
 
-- A network or server error while renewing your Blendkit login no longer logs
-  you out. The plugin retries, waiting longer after each failure, and asks you
-  to log in again only once the login has expired or was revoked.
-  Meanwhile, the Blendkit menu shows that searches run without your login.
-- A download that finishes while the editor starts up no longer stays missing
-  from the FileSystem dock, with its button stuck at **Importing…**.
+- A network or server error while renewing your login no longer logs you out.
+  The Blendkit menu shows when searches run without your login.
+- A download that finishes while the editor starts up no longer gets stuck at
+  **Importing…**.
 
 ## 0.7.2 - 2026-10-14
 
