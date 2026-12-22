@@ -8,6 +8,8 @@
   you out. The plugin retries, waiting longer after each failure, and asks you
   to log in again only once the login has expired or was revoked.
   Meanwhile, the Blendkit menu shows that searches run without your login.
+- A download that finishes while the editor starts up no longer stays missing
+  from the FileSystem dock, with its button stuck at **Importing…**.
 
 ## 0.7.2 - 2026-10-14
 

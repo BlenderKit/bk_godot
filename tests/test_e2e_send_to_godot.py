@@ -153,7 +153,7 @@ func check():
     var downloads = gallery.downloads
     await wait_until(gallery.plugin.connection.is_client_connected, 60)
     # Shown, the project view looks up the downloaded asset.
-    gallery.show()
+    show_gallery()
     gallery.project_toggle.button_pressed = true
     var finished := []
     downloads.web_download_finished.connect(func(path): finished.append(path))
@@ -175,6 +175,10 @@ func check():
     var looked_up := func():
         return project.entries.any(func(e): return e.known and e.asset.get("assetBaseId") == base_id)
     print("LOOKED_UP=%s" % await wait_until(looked_up, LOOKUP_S))
+    # The thumbnail comes as a separate task, often after the lookup's.
+    var has_thumbnail := func():
+        return project.entries.any(func(e): return e.asset.get("assetBaseId") == base_id and not project.project.thumbnail(e.id).is_empty())
+    await wait_until(has_thumbnail, LOOKUP_S)
     for e in project.entries:
         if e.asset.get("assetBaseId") == base_id:
             print("PROJECT_TILE=%s|%s|%s" % [e.asset.name, e.has("download"), not project.project.thumbnail(e.id).is_empty()])
@@ -184,7 +188,14 @@ func check():
 
 @pytest.mark.e2e
 def test_send_to_godot_downloads_asset(godot_executable, tmp_path):
-    project = make_probe_project(tmp_path / "project", WEB_PROBE, with_client=True)
+    project = make_probe_project(
+        tmp_path / "project",
+        WEB_PROBE,
+        # Without Blender, importing the .blend opens a dialog that blocks the
+        # editor, which then ignores the probe's quit().
+        settings="[filesystem]\n\nimport/blender/enabled=false\n",
+        with_client=True,
+    )
     with GodotEditor(
         godot_executable,
         project,

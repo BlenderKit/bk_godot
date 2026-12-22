@@ -451,7 +451,7 @@ func check():
     var gallery = find_gallery()
     print("GALLERY_FOUND=%s" % (gallery != null))
     if gallery:
-        print("GALLERY_HIDDEN=%s" % (not gallery.visible))
+        print("GALLERY_HIDDEN=%s" % (not gallery.is_visible_in_tree()))
         print("GALLERY_HAS_PLUGIN=%s" % (gallery.plugin != null))
         print("GALLERY_ICON=%s" % (gallery.plugin._get_plugin_icon() != null))
         await check_downloads(gallery)
@@ -469,7 +469,7 @@ func check_downloads(gallery):
     gallery.project_toggle.button_pressed = true
     await get_tree().process_frame
     print("HIDDEN_SCANNED=%s" % (not gallery.project_view._dirty))
-    gallery.show()
+    show_gallery()
     await get_tree().process_frame
     print("SHOWN_SCANNED=%s" % (not gallery.project_view._dirty))
     gallery.handle_task({"task_type": "asset_download", "task_id": "web-1", "status": "created", "message": "Starting download"})
@@ -724,6 +724,30 @@ func check():
 """
 
 
+MISSED_FILE_PROBE = r"""
+const FileReveal = preload("res://addons/blendkit/ui/file_reveal.gd")
+const PATH := "res://missed/folder/fresh.tres"
+
+# Plugins load after the editor listed the project's folders, but before it
+# notes their modification times, so its scans for changes miss this folder.
+func _init():
+    DirAccess.make_dir_recursive_absolute(PATH.get_base_dir())
+    FileAccess.open(PATH, FileAccess.WRITE).store_string('[gd_resource type="Resource" format=3]\n\n[resource]\n')
+
+func check():
+    print("INDEXED=%s" % await FileReveal.index_file(PATH))
+"""
+
+
+def test_file_added_during_first_scan(godot_executable, tmp_path):
+    """A file the editor's first scan missed still gets indexed."""
+    project = make_probe_project(tmp_path / "project", MISSED_FILE_PROBE)
+    stdout, stderr = run_editor_probe(godot_executable, project)
+    output = stdout + stderr
+    assert "INDEXED=true" in stdout.splitlines(), output
+    assert "SCRIPT ERROR" not in stderr, output
+
+
 DETAILS_LAYOUT_PROBE = r"""
 func show_and_watch(details, asset: Dictionary) -> void:
     details.show_asset(asset, {})
@@ -881,7 +905,7 @@ RACE_PROBE = r"""
 func check():
     var gallery = find_gallery()
     var tasks = gallery.tasks
-    gallery.show()
+    show_gallery()
     gallery.project_toggle.button_pressed = true
     var reports := []
     var responses := []
@@ -1133,7 +1157,7 @@ func check():
     search.post_search = func(url: String, _asset_type: String) -> Array:
         posts.append(url)
         return ["task-%d" % posts.size(), ""]
-    gallery.show()
+    show_gallery()
     await frames(1)
     report("task-1", "finished", assets(0, 200), "https://x/page-2")
     await frames(3)

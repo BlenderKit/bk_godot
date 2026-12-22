@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         # Oldest and newest supported Godot.
-        godot: ["4.4.1", "4.7.2"]
+        godot: ["4.4.1", "4.8.0"]
 
     steps:
       - name: Checkout repository
@@ -59,7 +59,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         # Oldest and newest supported Godot.
-        godot: ["4.4.1", "4.7.2"]
+        godot: ["4.4.1", "4.8.0"]
 
     steps:
       - name: Checkout repository
@@ -83,12 +83,9 @@ jobs:
       - name: Install dev/test dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Install Playwright browser (Linux)
-        if: runner.os == 'Linux'
-        run: playwright install --with-deps chromium
-
-      - name: Install Playwright browser (macOS/Windows)
-        if: runner.os != 'Linux'
+      # Without --with-deps: the Ubuntu runners have the libraries Chromium
+      # needs, and installing the rest, only fonts, fails when apt mirrors do.
+      - name: Install Playwright browser
         run: playwright install chromium
 
       - name: Test standalone client packaging
