@@ -70,24 +70,38 @@ static func _await_index(resource_path: String) -> void:
 ## for while another runs is dropped, so each starts once the editor's
 ## ended, and again every [constant RESCAN_MS] until the files are indexed.
 ## It waits for scans to end rather than checking each frame.
+## [br][br]
+## Godot lists new files in a folder only if the folder's modification time
+## changed since its last scan. A file added while that scan ran, e.g. at editor
+## startup, may be missed by every later one, so a file still missing after a
+## scan for changes gets one full scan, which lists all folders.
 static func _scan() -> void:
 	if _scanning:
 		return
 	_scanning = true
 	var efs := EditorInterface.get_resource_filesystem()
 	var next_scan := 0
+	# res:// path -> number of scans started while it waited
+	var scans := {}
 	while true:
 		var now := Time.get_ticks_msec()
 		for path in _awaited.keys():
 			if is_indexed(efs, path) or now > _awaited[path]:
 				_awaited.erase(path)
+				scans.erase(path)
 		_rounds.done.emit()
 		if not _rescan_wanted and _awaited.is_empty():
 			break
 		if not efs.is_scanning() and now >= next_scan:
-			_rescan_wanted = false
 			next_scan = now + RESCAN_MS
-			efs.scan_sources()
+			var missed := _awaited.keys().any(func(path): return scans.get(path, 0) == 1)
+			for path in _awaited:
+				scans[path] = scans.get(path, 0) + 1
+			if missed:
+				efs.scan()
+			else:
+				_rescan_wanted = false
+				efs.scan_sources()
 		await _scan_end(efs, RESCAN_MS / 1000.0)
 	_scanning = false
 

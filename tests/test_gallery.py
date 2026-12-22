@@ -724,6 +724,30 @@ func check():
 """
 
 
+MISSED_FILE_PROBE = r"""
+const FileReveal = preload("res://addons/blendkit/ui/file_reveal.gd")
+const PATH := "res://missed/folder/fresh.tres"
+
+# Plugins load after the editor listed the project's folders, but before it
+# notes their modification times, so its scans for changes miss this folder.
+func _init():
+    DirAccess.make_dir_recursive_absolute(PATH.get_base_dir())
+    FileAccess.open(PATH, FileAccess.WRITE).store_string('[gd_resource type="Resource" format=3]\n\n[resource]\n')
+
+func check():
+    print("INDEXED=%s" % await FileReveal.index_file(PATH))
+"""
+
+
+def test_file_added_during_first_scan(godot_executable, tmp_path):
+    """A file the editor's first scan missed still gets indexed."""
+    project = make_probe_project(tmp_path / "project", MISSED_FILE_PROBE)
+    stdout, stderr = run_editor_probe(godot_executable, project)
+    output = stdout + stderr
+    assert "INDEXED=true" in stdout.splitlines(), output
+    assert "SCRIPT ERROR" not in stderr, output
+
+
 DETAILS_LAYOUT_PROBE = r"""
 func show_and_watch(details, asset: Dictionary) -> void:
     details.show_asset(asset, {})
