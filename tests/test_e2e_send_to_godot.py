@@ -175,6 +175,10 @@ func check():
     var looked_up := func():
         return project.entries.any(func(e): return e.known and e.asset.get("assetBaseId") == base_id)
     print("LOOKED_UP=%s" % await wait_until(looked_up, LOOKUP_S))
+    # The thumbnail comes as a separate task, often after the lookup's.
+    var has_thumbnail := func():
+        return project.entries.any(func(e): return e.asset.get("assetBaseId") == base_id and not project.project.thumbnail(e.id).is_empty())
+    await wait_until(has_thumbnail, LOOKUP_S)
     for e in project.entries:
         if e.asset.get("assetBaseId") == base_id:
             print("PROJECT_TILE=%s|%s|%s" % [e.asset.name, e.has("download"), not project.project.thumbnail(e.id).is_empty()])
