@@ -2,12 +2,9 @@
 
 ## 0.7.3 - 2026-12-22
 
-Security release, updating is recommended for everyone.
+### Changed
 
-### Security
-
-- Update the Blendkit Client from 1.13.6 to 1.14.0, which restricts who can
-  use its local API and which servers and programs it works with.
+- Update the Blendkit Client from 1.13.6 to 1.14.0.
 
 ### Fixed
 
