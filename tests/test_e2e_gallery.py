@@ -26,7 +26,7 @@ func check():
     print("CONNECTED=%s" % await wait_until(bk.connection.is_client_connected, CONNECT_S))
 
     # The first search runs when the tab is first shown.
-    gallery.show()
+    show_gallery()
     print("DEFAULT_SEARCH=%s" % await search_done(gallery))
     print("DEFAULT_RESULTS=%d MORE=%s" % [search.items.size(), not search._next_url.is_empty()])
     # Scrolled to the end, the next page adds to the results.

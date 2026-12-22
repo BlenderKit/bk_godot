@@ -153,7 +153,7 @@ func check():
     var downloads = gallery.downloads
     await wait_until(gallery.plugin.connection.is_client_connected, 60)
     # Shown, the project view looks up the downloaded asset.
-    gallery.show()
+    show_gallery()
     gallery.project_toggle.button_pressed = true
     var finished := []
     downloads.web_download_finished.connect(func(path): finished.append(path))

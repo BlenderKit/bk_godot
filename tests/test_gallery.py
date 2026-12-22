@@ -451,7 +451,7 @@ func check():
     var gallery = find_gallery()
     print("GALLERY_FOUND=%s" % (gallery != null))
     if gallery:
-        print("GALLERY_HIDDEN=%s" % (not gallery.visible))
+        print("GALLERY_HIDDEN=%s" % (not gallery.is_visible_in_tree()))
         print("GALLERY_HAS_PLUGIN=%s" % (gallery.plugin != null))
         print("GALLERY_ICON=%s" % (gallery.plugin._get_plugin_icon() != null))
         await check_downloads(gallery)
@@ -469,7 +469,7 @@ func check_downloads(gallery):
     gallery.project_toggle.button_pressed = true
     await get_tree().process_frame
     print("HIDDEN_SCANNED=%s" % (not gallery.project_view._dirty))
-    gallery.show()
+    show_gallery()
     await get_tree().process_frame
     print("SHOWN_SCANNED=%s" % (not gallery.project_view._dirty))
     gallery.handle_task({"task_type": "asset_download", "task_id": "web-1", "status": "created", "message": "Starting download"})
@@ -905,7 +905,7 @@ RACE_PROBE = r"""
 func check():
     var gallery = find_gallery()
     var tasks = gallery.tasks
-    gallery.show()
+    show_gallery()
     gallery.project_toggle.button_pressed = true
     var reports := []
     var responses := []
@@ -1157,7 +1157,7 @@ func check():
     search.post_search = func(url: String, _asset_type: String) -> Array:
         posts.append(url)
         return ["task-%d" % posts.size(), ""]
-    gallery.show()
+    show_gallery()
     await frames(1)
     report("task-1", "finished", assets(0, 200), "https://x/page-2")
     await frames(3)

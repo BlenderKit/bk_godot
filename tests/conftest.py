@@ -124,13 +124,21 @@ func _enter_tree():
     _run.call_deferred()
 
 func _run():
+    # Headless, Godot 4.8+ starts with a tiny window that shows no content.
+    get_window().size = Vector2i(1024, 600)
     await check()
     get_tree().quit()
 
 func find_gallery():
-    for child in EditorInterface.get_editor_main_screen().get_children():
-        if child.name == "BlendkitGallery":
-            return child
+    # Godot 4.8+ moves it from the main screen into an EditorDock.
+    return EditorInterface.get_base_control().find_child("BlendkitGallery", true, false)
+
+## Show the Blendkit tab. In Godot 4.8+ its dock hides the gallery, not the plugin.
+func show_gallery():
+    if Engine.get_version_info().hex >= 0x040800:
+        EditorInterface.set_main_screen_editor("Blendkit")
+    else:
+        find_gallery().show()
 
 ## Wait until [param condition] holds; false on timeout.
 func wait_until(condition: Callable, timeout_s: float) -> bool:
