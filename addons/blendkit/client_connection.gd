@@ -233,6 +233,11 @@ func on_timer_timeout() -> void:
 		HTTPClient.STATUS_DISCONNECTED:
 			# Ready to request
 			pass
+		HTTPClient.STATUS_CANT_CONNECT when state != State.CONNECTED:
+			# Refused before HTTPRequest reported it. Expected while no Client
+			# listens on the port yet.
+			plugin.log_debug("Can't connect on port %s" % port)
+			prev_request_failed = true
 		_:
 			# Other states are unexpected errors
 			prev_request_failed = true

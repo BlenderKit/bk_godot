@@ -6,6 +6,8 @@
 
 - HDRs and materials convert for Godot again. Blendkit Client 1.14 no longer
   runs the plugin's conversion scripts, so the plugin now runs Blender itself.
+- Starting the Client no longer logs a `CANT_CONNECT` warning when no Client is
+  running yet.
 
 ## 0.7.3 - 2026-12-22
 
