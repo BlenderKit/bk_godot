@@ -161,9 +161,11 @@ const ZIP := 3
     + EXR_WRITER
     + r"""
 var posts := []
-## How the mocked conversions go: "convert" writes the converted file,
-## "fail" doesn't and "no_blender" fails to start.
+## How the mocked conversions go: "convert" writes the converted file and
+## "fail" doesn't.
 var mode := "convert"
+## Ends the running mocked conversion.
+signal conversion_ended
 
 func asset(n: int) -> Dictionary:
     return {"id": "0000000%d-2390-4999-83d7-c72ea929f352" % n, "assetBaseId": "base-%d" % n,
@@ -186,9 +188,9 @@ func state(gallery, base_id: String) -> String:
     var dl: Dictionary = gallery.downloads.get_download(base_id)
     return "%s|%s" % [dl.status, dl.message]
 
-## Download asset [param n] with a file of [param compression], and report
-## its conversion as [param report], if any. Prints what happened.
-func download(gallery, n: int, file_compression: int, report: String) -> void:
+## Download asset [param n] with a file of [param compression], and end its
+## conversion, if any. Prints what happened.
+func download(gallery, n: int, file_compression: int) -> void:
     var a := asset(n)
     var path := staged(gallery, a, file_compression)
     posts.clear()
@@ -196,9 +198,7 @@ func download(gallery, n: int, file_compression: int, report: String) -> void:
     gallery.handle_task({"task_type": "asset_download", "task_id": "task-%d" % n, "status": "finished",
         "result": {"file_paths": [path]}})
     print("CASE%d=%s ACTIVE=%d POSTS=%d" % [n, state(gallery, a.assetBaseId), gallery.downloads.active_count(), posts.size()])
-    if report:
-        gallery.handle_task({"task_type": "run_blender_script", "task_id": "conv-%d" % posts.size(),
-            "status": report, "message": "script produced no output"})
+    conversion_ended.emit()
     await wait_until(func(): return gallery.downloads.get_download(a.assetBaseId).status == "finished", 5)
     var dl: Dictionary = gallery.downloads.get_download(a.assetBaseId)
     print("CASE%d_DONE=%s POSTS=%d COMPRESSION=%d LEFT=%s" % [n, dl.status, posts.size(),
@@ -209,25 +209,23 @@ func check():
     var downloads = gallery.downloads
     downloads.post_download = func(a: Dictionary, _file_type: String) -> Array:
         return ["task-%s" % a.assetBaseId.get_slice("-", 1), ""]
-    downloads.post_conversion = func(plan: Dictionary) -> Array:
+    downloads.convert = func(plan: Dictionary) -> String:
         posts.append(plan)
-        if mode == "no_blender":
-            return ["", "Blender not found"]
-        if mode == "convert":
-            exr(plan.params.output_path, ZIP, ["B", "G", "R"])
-        return ["conv-%d" % posts.size(), ""]
+        await conversion_ended
+        if mode == "fail":
+            return "Blender wrote no output"
+        exr(plan.params.output_path, ZIP, ["B", "G", "R"])
+        return ""
     # Converted, the file moves into the project as ZIP.
-    await download(gallery, 1, DWAA, "finished")
+    await download(gallery, 1, DWAA)
     # A failed conversion moves the original.
     mode = "fail"
-    await download(gallery, 2, DWAA, "error")
-    mode = "no_blender"
-    await download(gallery, 3, DWAA, "")
+    await download(gallery, 2, DWAA)
     # A file Godot reads moves without converting.
     mode = "convert"
-    await download(gallery, 4, ZIP, "")
+    await download(gallery, 4, ZIP)
 
-    # Disconnected, the conversion stops waiting and the original moves.
+    # The conversion doesn't need the Client, so it goes on when disconnected.
     var a := asset(5)
     var path := staged(gallery, a, DWAA)
     await downloads.start(a, "resolution_2K")
@@ -235,7 +233,8 @@ func check():
         "result": {"file_paths": [path]}})
     downloads.on_disconnected()
     gallery.tasks.cancel_all()
-    print("DISCONNECTED=%s" % state(gallery, a.assetBaseId))
+    print("DISCONNECTED=%s KEPT=%s" % [state(gallery, a.assetBaseId), downloads.active_folders().has(path.get_base_dir())])
+    conversion_ended.emit()
     await wait_until(func(): return downloads.get_download(a.assetBaseId).status == "finished", 5)
     print("DISCONNECTED_DONE=%s COMPRESSION=%d" % [downloads.get_download(a.assetBaseId).status,
         compression(downloads.get_download(a.assetBaseId).file_path)])
@@ -249,8 +248,9 @@ func check():
         "result": {"file_path": web_path}})
     print("WEB=%s|%s POSTS=%d" % [downloads.web_downloads["web-1"].status, downloads.web_downloads["web-1"].message, posts.size()])
     gallery.downloads.drop_vanished({})
-    print("WEB_KEPT=%d" % downloads.web_downloads.size())
-    gallery.handle_task({"task_type": "run_blender_script", "task_id": "conv-1", "status": "finished"})
+    gallery.downloads.on_disconnected()
+    print("WEB_KEPT=%d FOLDER=%s" % [downloads.web_downloads.size(), downloads.active_folders().has(web_path.get_base_dir())])
+    conversion_ended.emit()
     await wait_until(func(): return downloads.web_downloads.is_empty(), 5)
     var moved: String = gallery.plugin.absolute_download_path.path_join("hdrs/sky-6/sky_2K.exr")
     print("WEB_DONE=%d COMPRESSION=%d" % [downloads.web_downloads.size(), compression(moved)])
@@ -268,17 +268,14 @@ def test_download_conversion(godot_executable, tmp_path):
     assert "CASE1=converting|Converting for Godot ACTIVE=1 POSTS=1" in lines, output
     assert "CASE1_DONE=finished POSTS=1 COMPRESSION=3 LEFT=false" in lines, output
     assert "CASE2_DONE=finished POSTS=1 COMPRESSION=8 LEFT=false" in lines, output
-    assert "CASE3_DONE=finished POSTS=1 COMPRESSION=8 LEFT=false" in lines, output
     assert "CASE4=finished| ACTIVE=0 POSTS=0" in lines, output
     assert "CASE4_DONE=finished POSTS=0 COMPRESSION=3 LEFT=false" in lines, output
-    assert "DISCONNECTED=converting|Converting for Godot" in lines, output
-    assert "DISCONNECTED_DONE=finished COMPRESSION=8" in lines, output
+    assert "DISCONNECTED=converting|Converting for Godot KEPT=true" in lines, output
+    assert "DISCONNECTED_DONE=finished COMPRESSION=3" in lines, output
     assert "WEB=converting|Converting for Godot POSTS=1" in lines, output
-    assert "WEB_KEPT=1" in lines, output
+    assert "WEB_KEPT=1 FOLDER=true" in lines, output
     assert "WEB_DONE=0 COMPRESSION=3" in lines, output
-    assert "Could not convert sky_2K.exr for Godot, which may not import it: script produced no output" in stderr, output
-    assert "Could not convert sky_2K.exr for Godot, which may not import it: Blender not found" in stderr, output
-    assert "Could not convert sky_2K.exr for Godot, which may not import it: Blendkit Client disconnected" in stderr, output
+    assert "Could not convert sky_2K.exr for Godot, which may not import it: Blender wrote no output" in stderr, output
     assert "SCRIPT ERROR" not in stderr, output
 
 
@@ -305,9 +302,9 @@ func write(path: String, text: String) -> void:
     DirAccess.make_dir_recursive_absolute(path.get_base_dir())
     FileAccess.open(path, FileAccess.WRITE).store_string(text)
 
-## Download material [param n], its conversion reported as [param report].
-## Prints the files in its folder in the project.
-func download(gallery, n: int, report: String) -> void:
+## Download material [param n] and print the files in its folder in the
+## project.
+func download(gallery, n: int) -> void:
     var a := asset(n)
     var staging := GalleryApi.staging_path(gallery.plugin.absolute_download_path)
     var path := GalleryApi.asset_download_dir(staging, a).path_join("rock-road_2K_6c02715d-2e81-4a9a-ae57-a961f7d3cc37.blend")
@@ -315,8 +312,6 @@ func download(gallery, n: int, report: String) -> void:
     await gallery.downloads.start(a, "resolution_2K")
     gallery.handle_task({"task_type": "asset_download", "task_id": "task-%d" % n, "status": "finished",
         "result": {"file_paths": [path]}})
-    gallery.handle_task({"task_type": "run_blender_script", "task_id": "conv-%d" % n,
-        "status": report, "message": "script produced no output"})
     await wait_until(func(): return gallery.downloads.get_download(a.assetBaseId).status == "finished", 5)
     var file: String = gallery.downloads.get_download(a.assetBaseId).file_path
     var folder := file.get_base_dir()
@@ -332,21 +327,22 @@ func check():
     var downloads = gallery.downloads
     downloads.post_download = func(a: Dictionary, _file_type: String) -> Array:
         return ["task-%s" % a.assetBaseId.get_slice("-", 1), ""]
-    downloads.post_conversion = func(plan: Dictionary) -> Array:
+    downloads.convert = func(plan: Dictionary) -> String:
         print("PLAN=%s" % plan.script.get_file())
         # what's written either way, the material last
         write(plan.params.textures_dir.path_join("albedo.jpg"), "jpg")
         write(plan.params.textures_dir.path_join("albedo.jpg.import"),
             '[remap]\n\nimporter="texture"\n\n[params]\n\nroughness/mode=2\nroughness/src_normal="normal.jpg"\n')
-        if mode == "convert":
-            write(plan.params.output_path, '[gd_resource type="StandardMaterial3D" format=3]\n\n[resource]\n')
-        return ["conv-%s" % plan.params.input_path.get_base_dir().get_file().get_slice("-", 2).left(1), ""]
+        if mode == "fail":
+            return "Blender wrote no output"
+        write(plan.params.output_path, '[gd_resource type="StandardMaterial3D" format=3]\n\n[resource]\n')
+        return ""
     # Converted, the material moves into the project with its textures, and
     # the .blend is gone.
-    await download(gallery, 1, "finished")
+    await download(gallery, 1)
     # A failed conversion moves the .blend, without textures.
     mode = "fail"
-    await download(gallery, 2, "error")
+    await download(gallery, 2)
 """
 
 
@@ -363,6 +359,79 @@ def test_material_conversion(godot_executable, tmp_path):
     assert "CASE2=rock-road_2K.blend FILES=.blendkit,rock-road_2K.blend DIRS= TEXTURES= LEFT=false" in lines, output
     assert "Could not convert rock-road_2K_6c02715d-2e81-4a9a-ae57-a961f7d3cc37.blend for Godot" in stderr, output
     assert "SCRIPT ERROR" not in stderr, output
+
+
+RUN_CHECKS = r"""extends SceneTree
+
+const Conversions = preload("res://addons/blendkit/conversions.gd")
+
+func _initialize():
+    run.call_deferred()
+
+func run() -> void:
+    var dir := OS.get_environment("BK_TEST_DIR")
+    var blender := OS.get_environment("BK_TEST_BLENDER")
+    # A DWAA file like Blendkit's HDRs becomes one Godot reads.
+    var sky := dir.path_join("sky 2K.exr")
+    var plan := Conversions.plan(sky)
+    var result: Dictionary = await Conversions.run(blender, plan)
+    var image := Image.load_from_file(plan.params.output_path)
+    print("CONVERTED=%s SIZE=%s" % [result.error, image.get_size() if image else null])
+    # A failing script's output is kept for the log.
+    plan.params.input_path = dir.path_join("missing.exr")
+    plan.params.output_path = dir.path_join("missing.godot.exr")
+    result = await Conversions.run(blender, plan)
+    print("FAILED=%s TRACEBACK=%s" % [result.error, "Traceback" in result.output])
+    # Blender's output fills the pipes unless they are read.
+    plan.script = dir.path_join("noisy.py")
+    result = await Conversions.run(blender, plan)
+    print("NOISY=%s OUTPUT=%s" % [result.error, result.output.length() <= Conversions.MAX_OUTPUT])
+    plan.script = dir.path_join("slow.py")
+    var start := Time.get_ticks_msec()
+    result = await Conversions.run(blender, plan, 3000)
+    print("SLOW=%s STOPPED=%s" % [result.error, Time.get_ticks_msec() - start < 15000])
+    result = await Conversions.run(dir.path_join("no_blender"), plan)
+    print("MISSING_FAILS=%s" % (not result.error.is_empty()))
+    print("LEFT=%s" % ",".join(DirAccess.get_files_at(dir)))
+    quit()
+"""
+
+BUILD_DWAA_EXR = r"""
+import sys
+
+import bpy
+
+image = bpy.data.images.new("sky", 64, 32, float_buffer=True)
+settings = bpy.context.scene.render.image_settings
+settings.file_format = "OPEN_EXR"
+settings.exr_codec = "DWAA"
+settings.color_mode = "RGB"
+image.save_render(sys.argv[-1], scene=bpy.context.scene)
+"""
+
+
+def test_run(godot_executable, tmp_path):
+    """The plugin runs its conversion scripts in Blender itself."""
+    blender = find_blender()
+    data = tmp_path / "data"
+    data.mkdir()
+    build = tmp_path / "build.py"
+    build.write_text(BUILD_DWAA_EXR)
+    run_blender(blender, build, data / "sky 2K.exr")
+    (data / "noisy.py").write_text(
+        "import sys\nfor s in (sys.stdout, sys.stderr):\n    s.write('x' * 1000000)\n    s.flush()\n")
+    (data / "slow.py").write_text("import time\ntime.sleep(60)\n")
+    env = {"BK_TEST_DIR": data.as_posix(), "BK_TEST_BLENDER": blender}
+    result = run_godot_script(godot_executable, tmp_path, RUN_CHECKS, env)
+    output = result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert "CONVERTED= SIZE=(64, 32)" in lines, output
+    assert "FAILED=Blender exited with an error TRACEBACK=true" in lines, output
+    assert "NOISY=Blender wrote no output OUTPUT=true" in lines, output
+    assert "SLOW=Blender took too long STOPPED=true" in lines, output
+    assert "MISSING_FAILS=true" in lines, output
+    assert "LEFT=noisy.py,sky 2K.exr,sky 2K.godot.exr,slow.py" in lines, output
+    assert "SCRIPT ERROR" not in result.stderr, output
 
 
 # Makes a material asset .blend like Blendkit's at sys.argv[-1]: its images

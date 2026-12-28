@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- HDRs and materials convert for Godot again. Blendkit Client 1.14 no longer
+  runs the plugin's conversion scripts, so the plugin now runs Blender itself.
+
 ## 0.7.3 - 2026-12-22
 
 ### Changed

@@ -1,14 +1,14 @@
 """Re-save an OpenEXR image losslessly in a compression Godot imports.
 
-Run by the Blendkit Client's /run_blender_script under headless Blender,
-with a JSON file of params as the last argument:
+Run by Conversions.run() in conversions.gd under headless Blender, with a
+JSON file of params as the last argument:
     input_path  : str  - the EXR to convert
     output_path : str  - where to write the converted EXR
     alpha       : bool - whether to keep an alpha channel
 
 Writes half float ZIP, the most widely read lossless EXR compression. Blender
 exits with 0 even when a script fails, so failures exit with 1 for the
-Client to report them.
+plugin to report them.
 """
 
 import json

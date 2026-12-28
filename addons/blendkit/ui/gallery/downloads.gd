@@ -31,8 +31,6 @@ const WEB_FOLDER_SEARCH := 30
 ## were regenerated since the search that listed them.
 const STALE_FILE_ERROR := "No AssetFile matches"
 const STALE_FILE_MESSAGE := "The asset's files changed on Blendkit. Search again to download it."
-## A conversion still running after this long moves the file as it is.
-const CONVERSION_TIMEOUT_MS := 5 * 60 * 1000
 
 ## assetBaseId -> {task_id, status, progress, message, file_type, file_path,
 ## asset, reported, retried}
@@ -51,15 +49,15 @@ var _tasks: ClientTasks
 var index: ProjectAssets
 ## Whether leftover staging folders were cleared since connecting.
 var _staging_cleared := false
-## Conversions waiting for their task's final report, key -> Conversion, see
-## _convert().
-var _conversions: Dictionary = {}
+## Staging folders of the running conversions, see _convert().
+var _converting: Dictionary = {}
 ## The Client requests, replaced in the tests: post_download(asset,
-## file_type), post_lookup(asset) and post_conversion(plan) return
-## [task_id, error].
+## file_type) and post_lookup(asset) return [task_id, error].
 var post_download: Callable
 var post_lookup: Callable
-var post_conversion: Callable
+## Runs a conversion plan and returns the error, "" when it worked. Replaced
+## in the tests too.
+var convert: Callable
 
 
 func _init(parent: Node, plugin: EditorPlugin, tasks: ClientTasks) -> void:
@@ -68,7 +66,7 @@ func _init(parent: Node, plugin: EditorPlugin, tasks: ClientTasks) -> void:
 	_tasks = tasks
 	post_download = _post_download
 	post_lookup = _post_lookup
-	post_conversion = _post_conversion
+	convert = _run_conversion
 
 
 func get_download(base_id: String) -> Dictionary:
@@ -90,7 +88,7 @@ func has_pending_work() -> bool:
 
 ## Staging folders of the downloads in progress.
 func active_folders() -> Dictionary:
-	var folders := {}
+	var folders := _converting.duplicate()
 	var staging := GalleryApi.staging_path(_plugin.absolute_download_path)
 	for base_id in gallery_downloads:
 		var dl: Dictionary = gallery_downloads[base_id]
@@ -157,7 +155,7 @@ func _apply_task(task: Dictionary, base_id: String) -> void:
 				dl.progress = 100
 				dl.message = Conversions.MESSAGE
 				download_changed.emit(base_id)
-				var result: Array = await _convert(staged, "convert:" + base_id, plan)
+				var result: Array = await _convert(staged, plan)
 				staged = result[0]
 				converted = result[1]
 			dl.file_path = ProjectAssets.finish_download(staged, _plugin.uuid_names, base_id, converted)
@@ -288,39 +286,19 @@ static func _scan_download(file_path: String) -> void:
 ## Make a finished download in staging of use in Godot before it moves into
 ## the project, as [param plan] from Conversions.plan() says. Returns
 ## [file to move, converted]: the converted file, or failing, [param staged]
-## as it is. The reports of its task go to [param key].
-func _convert(staged: String, key: String, plan: Dictionary) -> Array:
+## as it is.
+func _convert(staged: String, plan: Dictionary) -> Array:
 	var output: String = plan.params.output_path
 	var replaces: bool = plan.file == staged
-	# The Client would take one left by an interrupted run as the result.
+	# One left by an interrupted run would pass as the result.
 	DirAccess.remove_absolute(output)
 	for dir in plan.dirs:
 		FileOps.remove_dir(dir)
-	var conversion := Conversion.new()
-	_conversions[key] = conversion
-	var on_task := func(task: Dictionary) -> void:
-		if task.get("status") in ClientTasks.FINAL:
-			conversion.end(task)
-	var response: Array = await _tasks.start(key, post_conversion.bind(plan), on_task)
-	var error := ""
-	if response.is_empty() or not _conversions.has(key):
-		error = "Blendkit Client disconnected"
-	elif response[0].is_empty():
-		error = response[1]
-	else:
-		if not conversion.done:
-			_parent.get_tree().create_timer(CONVERSION_TIMEOUT_MS / 1000.0).timeout.connect(conversion.end)
-			await conversion.ended
-		var task := conversion.task
-		if task.is_empty():
-			_tasks.forget(key)
-			error = "Blendkit Client disconnected" if not _conversions.has(key) else "Blender took too long"
-		elif task.status != "finished":
-			error = str(task.get("message", task.status))
-			_plugin.log_debug("Blender output:\n%s" % task.get("message_detailed", ""))
-		elif replaces and not FileOps.replace_file(output, staged):
-			error = "could not replace it with the converted file"
-	_conversions.erase(key)
+	_converting[staged.get_base_dir()] = true
+	var error: String = await convert.call(plan)
+	_converting.erase(staged.get_base_dir())
+	if error.is_empty() and replaces and not FileOps.replace_file(output, staged):
+		error = "could not replace it with the converted file"
 	var file := staged.get_file()
 	if error.is_empty():
 		_plugin.log_verbose("Converted %s for Godot" % file)
@@ -336,33 +314,29 @@ func _convert(staged: String, key: String, plan: Dictionary) -> Array:
 
 
 ## Run the conversion with Blender, see Conversions.blender_path().
-func _post_conversion(plan: Dictionary) -> Array:
-	if not _plugin.connection.is_client_connected():
-		return ["", "Blendkit Client is not connected"]
+func _run_conversion(plan: Dictionary) -> String:
 	var blender: String = await Conversions.blender_path()
-	var response := await GalleryApi.run_blender_script(_parent, _plugin, blender, plan.script,
-		plan.params, plan.params.output_path, Conversions.MESSAGE)
-	if response[0].is_empty() and blender.is_empty():
+	if blender.is_empty():
 		Conversions.forget_detected()
-		return ["", "Blender not found. Set it up in Blendkit > Settings > Blender Import."]
-	return response
+		return "Blender not found. Set it up in Blendkit > Settings > Blender Import."
+	var result: Dictionary = await Conversions.run(blender, plan)
+	if result.error:
+		_plugin.log_debug("Blender output:\n%s" % result.output)
+	return result.error
 
 
 # MARK: Client connection
 
 ## The Client cancels the app's tasks when it unsubscribes. Conversions
-## stop waiting and their downloads move into the project unconverted.
+## don't need the Client, so they go on.
 func on_disconnected() -> void:
-	for conversion in _conversions.values():
-		# Once the disconnect is handled, like a report would come.
-		conversion.end.call_deferred()
-	_conversions.clear()
 	for base_id in gallery_downloads:
 		var status: String = gallery_downloads[base_id].status
 		if status in GalleryApi.ACTIVE_DOWNLOAD and status != "converting":
 			_end(base_id, "error", "Blendkit Client disconnected")
 	for task_id in web_downloads.keys():
-		_drop_web_download(task_id)
+		if web_downloads[task_id].status != "converting":
+			_drop_web_download(task_id)
 	_staging_cleared = false
 
 
@@ -430,7 +404,7 @@ func _finish_web_download(task: Dictionary) -> void:
 			web.progress = 100
 			web.message = Conversions.MESSAGE
 			download_changed.emit(task_id)
-		var result: Array = await _convert(staged, "convert:" + task_id, plan)
+		var result: Array = await _convert(staged, plan)
 		staged = result[0]
 		converted = result[1]
 	_drop_web_download(task_id)
@@ -466,19 +440,3 @@ func _find_web_download_folder(web: Dictionary) -> bool:
 		return false
 	web.merge(found, true)
 	return true
-
-
-## A conversion waiting for its task's final report, ended by it, a
-## disconnect or the timeout, whichever comes first.
-class Conversion:
-	signal ended
-	var done := false
-	## The final report, {} without one.
-	var task: Dictionary = {}
-
-	func end(final_task: Dictionary = {}) -> void:
-		if done:
-			return
-		done = true
-		task = final_task
-		ended.emit()

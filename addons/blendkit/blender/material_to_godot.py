@@ -1,7 +1,7 @@
 """Convert the material of a Blendkit material .blend into a Godot material.
 
-Run by the Blendkit Client's /run_blender_script under headless Blender,
-with a JSON file of params as the last argument:
+Run by Conversions.run() in conversions.gd under headless Blender, with a
+JSON file of params as the last argument:
     input_path   : str - the material .blend
     output_path  : str - where to write the StandardMaterial3D .tres
     textures_dir : str - where to write its textures, next to output_path
@@ -24,7 +24,7 @@ used in the material, so that it's imported once, with no messages about
 the change.
 
 Writes the .tres last, so its existence means success. Blender exits with 0
-even when a script fails, so failures exit with 1 for the Client to report
+even when a script fails, so failures exit with 1 for the plugin to report
 them.
 """
 

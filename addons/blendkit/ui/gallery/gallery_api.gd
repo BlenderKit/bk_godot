@@ -541,22 +541,6 @@ static func cancel_download(parent: Node, plugin: EditorPlugin, task_id: String)
 	return await post_json(parent, plugin.connection.client_url("assets/cancel_download"), body)
 
 
-## Run [param script] in headless Blender with [param params], which it gets
-## as a JSON file. The task fails unless the script writes [param
-## output_path], and the Client skips the run if that exists already. An
-## empty [param blender] uses the Blender stored in the Client, if any.
-static func run_blender_script(parent: Node, plugin: EditorPlugin, blender: String, script: String, params: Dictionary, output_path: String, message: String) -> Array:
-	var body: Dictionary = plugin.connection.client_data()
-	body.merge({
-		"blender_exe_path": blender,
-		"script_path": ProjectSettings.globalize_path(script),
-		"params": params,
-		"output_path": output_path,
-		"status_message": message,
-	})
-	return task_id_from(await post_json(parent, plugin.connection.client_url("run_blender_script"), body))
-
-
 ## Fallback for a missed categories_update task. Returns the category tree
 ## (top-level entries per asset type) or [].
 static func fetch_categories(parent: Node, plugin: EditorPlugin) -> Array:

@@ -26,6 +26,10 @@ const EXR_READABLE_COMPRESSIONS := [0, 1, 2, 3, 4]
 ## Header attributes are read up to this size, to bail out of broken files.
 const EXR_MAX_ATTRIBUTE := 1 << 16
 const MESSAGE := "Converting for Godot"
+## A Blender still running after this long is stopped.
+const TIMEOUT_MS := 5 * 60 * 1000
+## Only the end of Blender's output is kept, in bytes.
+const MAX_OUTPUT := 16000
 
 ## The Blender found on this computer, "" for none, null before looking.
 static var _detected: Variant = null
@@ -118,9 +122,8 @@ static func _read_name(file: FileAccess) -> String:
 
 
 ## The Blender to convert with: Godot's Blender for .blend import, else the
-## newest one found on this computer, else "" to let the Client use one
-## another plugin told it about. Finding one runs each candidate, so it's
-## done once per editor session, on a thread.
+## newest one found on this computer, else "". Finding one runs each
+## candidate, so it's done once per editor session, on a thread.
 static func blender_path() -> String:
 	var path := BlenderImport.blender_path()
 	if not path.is_empty() and FileAccess.file_exists(path):
@@ -146,3 +149,59 @@ static func forget_detected() -> void:
 	if not _detecting:
 		_detected = null
 
+
+## Run the script of [param plan] in headless Blender at [param blender],
+## with its params in a JSON file as the last argument. Returns {error,
+## output}: error is "" when the script wrote params.output_path, output is
+## the end of what Blender printed. The plugin runs Blender itself, as the
+## Client only runs the scripts bundled in it.
+static func run(blender: String, plan: Dictionary, timeout_ms: int = TIMEOUT_MS) -> Dictionary:
+	var output_path: String = plan.params.output_path
+	var params_path := output_path + ".params.json"
+	var params := FileAccess.open(params_path, FileAccess.WRITE)
+	if not params:
+		return {"error": "could not write %s" % params_path, "output": ""}
+	params.store_string(JSON.stringify(plan.params))
+	params.close()
+	# Without the user's add-ons and preferences, which could make it fail.
+	var process := OS.execute_with_pipe(blender, ["--background", "--factory-startup",
+		"--python", ProjectSettings.globalize_path(plan.script), "--", params_path], false)
+	if process.is_empty():
+		DirAccess.remove_absolute(params_path)
+		return {"error": "could not start Blender at %s" % blender, "output": ""}
+	var tree := Engine.get_main_loop() as SceneTree
+	var deadline := Time.get_ticks_msec() + timeout_ms
+	var output := PackedByteArray()
+	var error := ""
+	while OS.is_process_running(process.pid):
+		# Blender would wait for a full pipe to be read.
+		output = _read_pipes(process, output)
+		if Time.get_ticks_msec() > deadline:
+			OS.kill(process.pid)
+			error = "Blender took too long"
+			break
+		await tree.process_frame
+	output = _read_pipes(process, output)
+	DirAccess.remove_absolute(params_path)
+	if error.is_empty():
+		if OS.get_process_exit_code(process.pid) != 0:
+			error = "Blender exited with an error"
+		elif not _has_content(output_path):
+			error = "Blender wrote no output"
+	return {"error": error, "output": output.get_string_from_utf8()}
+
+
+## [param output] with what the pipes of [param process] hold, its end only.
+static func _read_pipes(process: Dictionary, output: PackedByteArray) -> PackedByteArray:
+	for pipe: FileAccess in [process.stdio, process.stderr]:
+		while true:
+			var bytes := pipe.get_buffer(4096)
+			if bytes.is_empty():
+				break
+			output.append_array(bytes)
+	return output.slice(-MAX_OUTPUT) if output.size() > MAX_OUTPUT else output
+
+
+static func _has_content(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	return file != null and file.get_length() > 0
